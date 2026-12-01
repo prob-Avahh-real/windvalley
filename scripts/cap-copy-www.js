@@ -15,4 +15,15 @@ for (const stale of ['package.json', 'package-lock.json', 'capacitor.config.json
   const extra = path.join(www, stale);
   if (fs.existsSync(extra)) fs.unlinkSync(extra);
 }
+const threeSrc = path.join(root, 'node_modules', 'three', 'build', 'three.module.min.js');
+if (!fs.existsSync(threeSrc)) {
+  console.error('missing node_modules/three/build/three.module.min.js; run npm install');
+  process.exit(1);
+}
+const vendor = path.join(root, 'vendor');
+const wwwVendor = path.join(www, 'vendor');
+fs.mkdirSync(vendor, { recursive: true });
+fs.mkdirSync(wwwVendor, { recursive: true });
+fs.copyFileSync(threeSrc, path.join(vendor, 'three.module.min.js'));
+fs.copyFileSync(threeSrc, path.join(wwwVendor, 'three.module.min.js'));
 console.log('copied static assets → www/');

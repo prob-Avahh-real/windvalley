@@ -25,6 +25,10 @@ test('web bundle includes logic module and does not copy package.json', () => {
   assert.ok(fs.existsSync(path.join(proj, 'game-logic.js')));
   const html = fs.readFileSync(path.join(proj, 'index.html'), 'utf8');
   assert.match(html, /game-logic\.js/);
+  assert.match(html, /scene-models\.js/);
+  assert.match(html, /type="module" src="game\.js"/);
   assert.match(html, /btn-form/);
   assert.match(html, /stick/);
+  const scene = fs.readFileSync(path.join(proj, 'game-scene.js'), 'utf8');
+  assert.match(scene, /vendor\/three\.module\.min\.js/);
 });

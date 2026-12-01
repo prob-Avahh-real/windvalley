@@ -19,7 +19,8 @@ Capacitor Android/iOS appId: `com.skat.nausicaavalley` appName: windValley webDi
 
 ## 技术栈信号
 
-- 检测到：android, ios, capacitor, node
+- 检测到：android, ios, capacitor, node, three.js
+- 谷地是程序化三维模型（`scene-models.js` 定高度与形体，`game-scene.js` 绘制）。触控 HUD 仍是平面控件。
 
 ## 命令
 
