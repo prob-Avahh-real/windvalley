@@ -1,62 +1,64 @@
+import { create as createScene } from './game-scene.js';
+
+const world = window.NausicaaWorld;
+const {
+  Form,
+  createZoneMap,
+  getZoneAt,
+  formLabel,
+  resolveTransform,
+  hintFor,
+  spawnPoint,
+  landmarksFromMap,
+  integrateMove,
+  tickCooldown,
+  TRANSFORM_COOLDOWN
+} = world;
+
 const canvas = document.getElementById('game-canvas');
-const ctx = canvas.getContext('2d');
 const messageElement = document.getElementById('message');
 const formElement = document.getElementById('form');
 const areaElement = document.getElementById('area');
 const hintElement = document.getElementById('hint');
+const wrap = document.querySelector('.canvas-wrap');
+const stickEl = document.getElementById('stick');
+const knobEl = document.getElementById('stick-knob');
+const btnForm = document.getElementById('btn-form');
+const btnReset = document.getElementById('btn-reset');
 
-const WIDTH = canvas.width;
-const HEIGHT = canvas.height;
-const TILE = 96;
-
-const zoneMap = [
-  ['wind', 'wind', 'cloud', 'cloud', 'wind', 'wind', 'wind', 'heat', 'heat', 'wind'],
-  ['wind', 'cloud', 'cloud', 'water', 'water', 'water', 'cloud', 'heat', 'wind', 'wind'],
-  ['wind', 'wind', 'water', 'water', 'ice', 'water', 'cloud', 'wind', 'wind', 'wind'],
-  ['river', 'water', 'water', 'ice', 'ice', 'ice', 'water', 'wind', 'heat', 'wind'],
-  ['river', 'river', 'water', 'water', 'wind', 'water', 'cloud', 'wind', 'heat', 'wind'],
-  ['river', 'river', 'wind', 'wind', 'wind', 'water', 'cloud', 'wind', 'wind', 'wind']
-];
-
-const zoneNames = {
-  wind: '空灵原野',
-  cloud: '云雾森林',
-  water: '溪谷水道',
-  ice: '霜寒峡谷',
-  river: '蒸气天穹',
-  heat: '炽阳裂谷'
-};
-
-const zoneColors = {
-  wind: '#1a2e4b',
-  cloud: '#2b4d70',
-  water: '#1a5c8f',
-  ice: '#6bb3e3',
-  river: '#0f4a61',
-  heat: '#8f4f17'
-};
-
-const Form = {
-  WIND: 'wind',
-  WATER: 'water',
-  ICE: 'ice'
-};
+const zoneMap = createZoneMap();
+const landmarks = landmarksFromMap(zoneMap);
+const spawn = spawnPoint(zoneMap);
 
 const player = {
-  x: WIDTH / 2,
-  y: HEIGHT / 2,
+  x: spawn.x,
+  y: spawn.y,
   vx: 0,
   vy: 0,
-  speed: 2.2,
   radius: 16,
   form: Form.WIND,
   canTransform: true,
   transformCooldown: 0
 };
 
-const input = { left: false, right: false, up: false, down: false, action: false, reset: false };
+const input = {
+  left: false,
+  right: false,
+  up: false,
+  down: false,
+  ax: 0,
+  ay: 0,
+  transformQueued: false
+};
+
+let viewW = 960;
+let viewH = 540;
 let lastTime = performance.now();
+let clock = 0;
 let messageTimeout = null;
+let lastZone = getZoneAt(zoneMap, player.x, player.y);
+let stickPointer = null;
+let sceneView = null;
 
 function setMessage(text, duration = 1800) {
   messageElement.textContent = text;
@@ -66,209 +68,183 @@ function setMessage(text, duration = 1800) {
   }, duration);
 }
 
-function clamp(value, min, max) {
-  return Math.max(min, Math.min(max, value));
-}
-
-function getZoneAt(x, y) {
-  const col = Math.floor(x / TILE);
-  const row = Math.floor(y / TILE);
-  if (row < 0 || row >= zoneMap.length || col < 0 || col >= zoneMap[0].length) {
-    return 'wind';
-  }
-  return zoneMap[row][col];
+function resizeView() {
+  viewW = Math.max(320, wrap.clientWidth || window.innerWidth);
+  viewH = Math.max(240, wrap.clientHeight || Math.floor(window.innerHeight * 0.6));
+  if (sceneView) sceneView.resize(viewW, viewH);
 }
 
 function updateHud() {
-  formElement.textContent = `形态: ${player.form === Form.WIND ? '风' : player.form === Form.WATER ? '水' : '冰'}`;
-  const zone = getZoneAt(player.x, player.y);
-  areaElement.textContent = `区域: ${zoneNames[zone] || '未知境地'}`;
-  hintElement.textContent = '空格触发变换；在区域中体验风水冰循环。';
-}
-
-function applyMovement(delta) {
-  const moveSpeed = player.speed;
-  let dx = 0;
-  let dy = 0;
-  if (input.left) dx -= 1;
-  if (input.right) dx += 1;
-  if (input.up) dy -= 1;
-  if (input.down) dy += 1;
-  if (dx !== 0 || dy !== 0) {
-    const mag = Math.hypot(dx, dy);
-    player.vx = (dx / mag) * moveSpeed;
-    player.vy = (dy / mag) * moveSpeed;
-  } else {
-    player.vx *= 0.88;
-    player.vy *= 0.88;
-  }
-
-  if (input.action && player.canTransform) {
-    attemptTransform();
-  }
-
-  if (input.reset) {
-    resetPlayer();
-  }
-
-  player.x += player.vx * delta;
-  player.y += player.vy * delta;
-  player.x = clamp(player.x, player.radius, WIDTH - player.radius);
-  player.y = clamp(player.y, player.radius, HEIGHT - player.radius);
+  const zone = getZoneAt(zoneMap, player.x, player.y);
+  formElement.textContent = `形态: ${formLabel(player.form)}`;
+  areaElement.textContent = `区域: ${world.ZONE_NAMES[zone] || '未知境地'}`;
+  hintElement.textContent = hintFor(player.form, zone);
 }
 
 function attemptTransform() {
-  const zone = getZoneAt(player.x, player.y);
-
-  if (player.form === Form.WIND) {
-    if (zone === 'cloud' || zone === 'water' || zone === 'river') {
-      transformTo(Form.WATER);
-      setMessage('风化为水，沿着溪流流动。');
-    } else {
-      setMessage('这里无法直接将风转化为水。');
-    }
-  } else if (player.form === Form.WATER) {
-    if (zone === 'ice' || zone === 'river') {
-      transformTo(Form.ICE);
-      setMessage('水凝为冰，冻结路径。');
-    } else if (zone === 'heat') {
-      transformTo(Form.WIND);
-      setMessage('水直接蒸发为风，回到空灵状态。');
-    } else {
-      setMessage('水现在还不能转化。');
-    }
-  } else if (player.form === Form.ICE) {
-    if (zone === 'heat' || zone === 'river') {
-      transformTo(Form.WATER);
-      setMessage('冰融化为水，重启循环。');
-    } else {
-      setMessage('冰保持凝固状态。');
-    }
-  }
-
+  const zone = getZoneAt(zoneMap, player.x, player.y);
+  const result = resolveTransform(player.form, zone);
+  if (result.ok) player.form = result.nextForm;
+  setMessage(result.message);
   player.canTransform = false;
-  player.transformCooldown = 0.8;
-}
-
-function transformTo(nextForm) {
-  player.form = nextForm;
-  if (nextForm === Form.WIND) {
-    player.speed = 2.4;
-  } else if (nextForm === Form.WATER) {
-    player.speed = 2.0;
-  } else if (nextForm === Form.ICE) {
-    player.speed = 1.4;
-  }
+  player.transformCooldown = TRANSFORM_COOLDOWN;
 }
 
 function resetPlayer() {
-  player.x = WIDTH / 2;
-  player.y = HEIGHT / 2;
+  player.x = spawn.x;
+  player.y = spawn.y;
   player.vx = 0;
   player.vy = 0;
   player.form = Form.WIND;
   player.canTransform = true;
   player.transformCooldown = 0;
-  setMessage('重置至空灵原野。');
-  input.reset = false;
+  lastZone = getZoneAt(zoneMap, player.x, player.y);
+  setMessage('回到谷口的风里。');
+  updateHud();
 }
 
-function updateState(delta) {
-  if (!player.canTransform) {
-    player.transformCooldown -= delta;
-    if (player.transformCooldown <= 0) {
-      player.canTransform = true;
-      player.transformCooldown = 0;
-    }
+function step(dt) {
+  clock += dt;
+  const cooled = tickCooldown(player.canTransform, player.transformCooldown, dt);
+  player.canTransform = cooled.canTransform;
+  player.transformCooldown = cooled.cooldown;
+
+  if (input.transformQueued) {
+    input.transformQueued = false;
+    if (player.canTransform) attemptTransform();
   }
 
-  const currentZone = getZoneAt(player.x, player.y);
-  if (player.form === Form.WIND && currentZone === 'water' && !input.action) {
-    hintElement.textContent = '尝试按 空格，将风化为水。';
+  const moved = integrateMove(player, input, dt, zoneMap);
+  player.x = moved.x;
+  player.y = moved.y;
+  player.vx = moved.vx;
+  player.vy = moved.vy;
+
+  if (moved.zone !== lastZone) {
+    lastZone = moved.zone;
+    setMessage(world.ZONE_NAMES[moved.zone] || '未知境地', 1200);
   }
 
   updateHud();
 }
 
-function drawGrid() {
-  for (let row = 0; row < zoneMap.length; row += 1) {
-    for (let col = 0; col < zoneMap[row].length; col += 1) {
-      ctx.fillStyle = zoneColors[zoneMap[row][col]];
-      ctx.fillRect(col * TILE, row * TILE, TILE, TILE);
-      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-      ctx.strokeRect(col * TILE, row * TILE, TILE, TILE);
-    }
-  }
-}
-
-function drawPlayer() {
-  const gradient = ctx.createRadialGradient(player.x - 6, player.y - 6, 8, player.x, player.y, 30);
-  if (player.form === Form.WIND) {
-    gradient.addColorStop(0, 'rgba(207, 243, 255, 0.95)');
-    gradient.addColorStop(1, 'rgba(42, 206, 255, 0.02)');
-  } else if (player.form === Form.WATER) {
-    gradient.addColorStop(0, 'rgba(166, 229, 255, 0.95)');
-    gradient.addColorStop(1, 'rgba(22, 120, 186, 0.12)');
-  } else {
-    gradient.addColorStop(0, 'rgba(236, 247, 255, 0.95)');
-    gradient.addColorStop(1, 'rgba(98, 185, 241, 0.14)');
-  }
-
-  ctx.fillStyle = gradient;
-  ctx.beginPath();
-  ctx.arc(player.x, player.y, player.radius, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.5)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-}
-
-function drawZonesLabels() {
-  ctx.fillStyle = 'rgba(255,255,255,0.52)';
-  ctx.font = '14px Noto Sans SC, Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-
-  for (let row = 0; row < zoneMap.length; row += 1) {
-    for (let col = 0; col < zoneMap[row].length; col += 1) {
-      const label = zoneMap[row][col] === 'water' ? '水' : zoneMap[row][col] === 'ice' ? '冰' : zoneMap[row][col] === 'cloud' ? '雾' : zoneMap[row][col] === 'heat' ? '热' : zoneMap[row][col] === '风';
-      ctx.fillText(label, col * TILE + TILE / 2, row * TILE + TILE / 2);
-    }
-  }
-}
-
 function loop(timestamp) {
-  const delta = Math.min((timestamp - lastTime) / 16, 2);
+  const dt = Math.min((timestamp - lastTime) / 1000, 0.05);
   lastTime = timestamp;
-  applyMovement(delta);
-  updateState(delta);
-
-  ctx.clearRect(0, 0, WIDTH, HEIGHT);
-  drawGrid();
-  drawZonesLabels();
-  drawPlayer();
-
+  step(dt);
+  if (sceneView) {
+    sceneView.render({ dt, clock, player });
+  }
   requestAnimationFrame(loop);
 }
 
+function queueTransform(event) {
+  if (event && event.repeat) return;
+  input.transformQueued = true;
+}
+
+function keyFlags(event) {
+  const code = event.code || '';
+  const key = (event.key || '').toLowerCase();
+  return {
+    left: code === 'ArrowLeft' || code === 'KeyA' || key === 'a' || key === 'arrowleft',
+    right: code === 'ArrowRight' || code === 'KeyD' || key === 'd' || key === 'arrowright',
+    up: code === 'ArrowUp' || code === 'KeyW' || key === 'w' || key === 'arrowup',
+    down: code === 'ArrowDown' || code === 'KeyS' || key === 's' || key === 'arrowdown',
+    transform: code === 'Space' || code === 'KeyE' || key === ' ' || key === 'e',
+    reset: code === 'KeyR' || key === 'r'
+  };
+}
+
 window.addEventListener('keydown', (event) => {
-  if (event.code === 'ArrowLeft' || event.code === 'KeyA') input.left = true;
-  if (event.code === 'ArrowRight' || event.code === 'KeyD') input.right = true;
-  if (event.code === 'ArrowUp' || event.code === 'KeyW') input.up = true;
-  if (event.code === 'ArrowDown' || event.code === 'KeyS') input.down = true;
-  if (event.code === 'Space') input.action = true;
-  if (event.code === 'KeyR') input.reset = true;
+  const flags = keyFlags(event);
+  if (flags.left || flags.right || flags.up || flags.down || flags.transform) {
+    event.preventDefault();
+  }
+  if (flags.left) input.left = true;
+  if (flags.right) input.right = true;
+  if (flags.up) input.up = true;
+  if (flags.down) input.down = true;
+  if (flags.transform) queueTransform(event);
+  if (flags.reset && !event.repeat) resetPlayer();
 });
 
 window.addEventListener('keyup', (event) => {
-  if (event.code === 'ArrowLeft' || event.code === 'KeyA') input.left = false;
-  if (event.code === 'ArrowRight' || event.code === 'KeyD') input.right = false;
-  if (event.code === 'ArrowUp' || event.code === 'KeyW') input.up = false;
-  if (event.code === 'ArrowDown' || event.code === 'KeyS') input.down = false;
-  if (event.code === 'Space') input.action = false;
-  if (event.code === 'KeyR') input.reset = false;
+  const flags = keyFlags(event);
+  if (flags.left) input.left = false;
+  if (flags.right) input.right = false;
+  if (flags.up) input.up = false;
+  if (flags.down) input.down = false;
 });
 
-setMessage('触发风水冰循环，按 空格 发动形态转换。', 2600);
+function setStickFromEvent(event) {
+  const rect = stickEl.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const max = rect.width / 2 - 8;
+  let dx = event.clientX - cx;
+  let dy = event.clientY - cy;
+  const mag = Math.hypot(dx, dy);
+  if (mag > max) {
+    dx = (dx / mag) * max;
+    dy = (dy / mag) * max;
+  }
+  input.ax = dx / max;
+  input.ay = dy / max;
+  knobEl.style.transform = `translate(${dx}px, ${dy}px)`;
+}
+
+function resetStick() {
+  stickPointer = null;
+  input.ax = 0;
+  input.ay = 0;
+  knobEl.style.transform = 'translate(0px, 0px)';
+}
+
+stickEl.addEventListener('pointerdown', (event) => {
+  event.preventDefault();
+  try {
+    stickEl.setPointerCapture(event.pointerId);
+  } catch (_err) {
+    /* synthetic / non-capturable pointers still drive the stick */
+  }
+  stickPointer = event.pointerId;
+  setStickFromEvent(event);
+});
+
+stickEl.addEventListener('pointermove', (event) => {
+  if (stickPointer !== event.pointerId) return;
+  event.preventDefault();
+  setStickFromEvent(event);
+});
+
+stickEl.addEventListener('pointerup', (event) => {
+  if (stickPointer !== event.pointerId) return;
+  resetStick();
+});
+
+stickEl.addEventListener('pointercancel', resetStick);
+
+btnForm.addEventListener('pointerdown', (event) => {
+  event.preventDefault();
+  queueTransform();
+});
+
+btnReset.addEventListener('pointerdown', (event) => {
+  event.preventDefault();
+  resetPlayer();
+});
+
+window.addEventListener('resize', resizeView);
+
+try {
+  sceneView = createScene(canvas, zoneMap, landmarks);
+} catch (err) {
+  console.error(err);
+  setMessage('三维场景未能启动。', 4000);
+}
+
+resizeView();
+setMessage('风之谷没有尽头，随地气改换形态即可。', 2600);
 updateHud();
 requestAnimationFrame(loop);
